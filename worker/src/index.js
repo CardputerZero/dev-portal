@@ -40,6 +40,7 @@
 
 import { compareDebVersions, loginFromNoreply } from "../../site/debparse.js";
 import { pendingPortalPR } from "../../packages-workflows/pending-portal-pr.mjs";
+import { fetchMySubmissions } from "./my-submissions.js";
 
 const SESSION_COOKIE = "cz_session";
 const STATE_COOKIE = "cz_oauth_state";
@@ -588,44 +589,18 @@ async function apiUnpublish(request, env) {
 
 /* ----------------------------- my submissions ----------------------------- */
 
-/**
- * Recent publish PRs belonging to the caller, so the portal can show
- * just-uploaded packages that are not (yet) in the published APT index:
- * open = under review, merged = published but the index/CDN may still be
- * rebuilding. Portal submissions are matched by the "(portal submission by
- * @login)" title suffix (the PR author is the bot); czdev submissions are
- * matched by the PR author itself. Admins see everyone's submissions.
- */
+/** Return all open submissions plus recent closed PRs and open failure issues. */
 async function apiMySubmissions(request, env) {
   const s = await openSession(request, env);
   if (!s) return json(401, { error: "not_logged_in" });
-
-  const resp = await gh(
-    env,
-    `/repos/${env.TARGET_OWNER}/${env.TARGET_REPO}/pulls?state=all&sort=created&direction=desc&per_page=50`,
-  );
-  if (!resp.ok) return json(502, { error: "github_failed", detail: await safeText(resp) });
-  const prs = await resp.json();
-
-  const me = s.l.toLowerCase();
-  const out = [];
-  for (const pr of prs) {
-    const m = /^publish: (\S+) (\S+)/.exec(pr.title || "");
-    if (!m) continue;
-    const portal = /\(portal submission by @([\w-]+)\)/i.exec(pr.title);
-    const submitter = (portal ? portal[1] : (pr.user && pr.user.login) || "").toLowerCase();
-    if (!s.a && submitter !== me) continue;
-    out.push({
-      package: m[1],
-      version: m[2],
-      submitter,
-      state: pr.merged_at ? "merged" : pr.state, // "open" | "merged" | "closed"
-      url: pr.html_url,
-      created_at: pr.created_at,
-      merged_at: pr.merged_at,
-    });
+  try {
+    const submissions = await fetchMySubmissions(path => gh(env, path),
+      `${env.TARGET_OWNER}/${env.TARGET_REPO}`, s.l, s.a);
+    return json(200, submissions);
+  } catch (err) {
+    console.error("My submissions:", err.message);
+    return json(502, { error: "github_failed" });
   }
-  return json(200, out);
 }
 
 /* ------------------------------ APT index -------------------------------- */

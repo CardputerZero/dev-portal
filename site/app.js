@@ -232,19 +232,22 @@ async function init() {
 const INDEX_TTL_MS = 30 * 1000;
 let indexFetchedAt = 0;
 let ownersCache = null;
+let ownersFetchedAt = 0;
 
 function invalidateIndexCache() {
   publishedIndex = null;
   ownersCache = null;
   indexFetchedAt = 0;
+  ownersFetchedAt = 0;
 }
 
-async function loadIndex() {
+async function loadIndex(strict = false) {
   if (publishedIndex && Date.now() - indexFetchedAt < INDEX_TTL_MS) return publishedIndex;
-  publishedIndex = new Map();
-  indexFetchedAt = Date.now();
   try {
-    const text = await (await fetch(`${INDEX_URL}?t=${Date.now()}`)).text();
+    const response = await fetch(`${INDEX_URL}?t=${Date.now()}`);
+    if (!response.ok) throw new Error("APT index: HTTP " + response.status);
+    const text = await response.text();
+    const index = new Map();
     for (const para of text.split(/\n\n+/)) {
       const f = {};
       for (const line of para.split("\n")) {
@@ -252,11 +255,16 @@ async function loadIndex() {
         if (i > 0 && !/^\s/.test(line)) f[line.slice(0, i)] = line.slice(i + 2).trim();
       }
       if (!f.Package) continue;
-      if (!publishedIndex.has(f.Package)) publishedIndex.set(f.Package, []);
-      publishedIndex.get(f.Package).push(f);
+      if (!index.has(f.Package)) index.set(f.Package, []);
+      index.get(f.Package).push(f);
     }
-  } catch { /* offline preview still works */ }
-  return publishedIndex;
+    publishedIndex = index;
+    indexFetchedAt = Date.now();
+    return index;
+  } catch (err) {
+    if (strict) throw err;
+    return publishedIndex || new Map();
+  }
 }
 
 /**
@@ -265,15 +273,19 @@ async function loadIndex() {
  * from the release manifests' `uploaded_by`. Legacy packages predating the
  * ownership record are absent — callers fall back to loginFromNoreply.
  */
-async function loadOwners() {
-  if (ownersCache && Date.now() - indexFetchedAt < INDEX_TTL_MS) return ownersCache;
-  ownersCache = {};
+async function loadOwners(strict = false) {
+  if (ownersCache && Date.now() - ownersFetchedAt < INDEX_TTL_MS) return ownersCache;
   try {
     const url = INDEX_URL.replace(/dists\/.*$/, "owners.json");
     const r = await fetch(`${url}?t=${Date.now()}`);
-    if (r.ok) ownersCache = await r.json();
-  } catch { /* fall back to Maintainer-derived ownership */ }
-  return ownersCache;
+    if (!r.ok) throw new Error("Owners: HTTP " + r.status);
+    ownersCache = await r.json();
+    ownersFetchedAt = Date.now();
+    return ownersCache;
+  } catch (err) {
+    if (strict) throw err;
+    return ownersCache || {};
+  }
 }
 
 /** Owner login of a published package: owners.json first, noreply fallback. */
@@ -288,13 +300,11 @@ function packageOwner(owners, pkg, entries) {
   return loginFromNoreply((entries && entries[0] && entries[0].Maintainer) || "");
 }
 
-/** Recent publish PRs of mine (open = under review, merged = index rebuilding). */
+/** Review status is independent of the published APT index. */
 async function loadMySubmissions() {
-  try {
-    const r = await fetch("/api/my-submissions");
-    if (r.ok) return await r.json();
-  } catch { /* portal API unreachable — published list still renders */ }
-  return [];
+  const r = await fetch("/api/my-submissions");
+  if (!r.ok) throw new Error("Submissions: HTTP " + r.status);
+  return await r.json();
 }
 
 /* --------------------------------- tabs ---------------------------------- */
@@ -984,7 +994,13 @@ async function renderMine() {
   // Show a spinner while the (possibly slow) APT index fetch is in flight, so
   // an empty table never looks like a broken page.
   rows.innerHTML = `<tr><td colspan="4"><div class="loading"><span class="spinner"></span>${t("mine.loading")}</div></td></tr>`;
-  const [idx, owners, submissions] = await Promise.all([loadIndex(), loadOwners(), loadMySubmissions()]);
+  const [indexResult, ownersResult, submissionResult] = await Promise.allSettled([
+    loadIndex(true), loadOwners(true), loadMySubmissions()
+  ]);
+  const idx = indexResult.status === "fulfilled" ? indexResult.value : new Map();
+  const owners = ownersResult.status === "fulfilled" ? ownersResult.value : {};
+  const submissions = submissionResult.status === "fulfilled" ? submissionResult.value : [];
+  const loadFailed = [indexResult, ownersResult, submissionResult].some(r => r.status === "rejected");
 
   const mine = [];
   for (const [name, entries] of idx) {
@@ -999,17 +1015,35 @@ async function renderMine() {
 
   // Submissions not yet in the published index: open PR = under review;
   // merged PR = published but the index/CDN is still rebuilding (~minutes).
-  const pending = pendingSubmissions(submissions, idx);
+  const pending = pendingSubmissions(submissions, idx).filter(sub =>
+    indexResult.status === "fulfilled" || sub.state !== "merged");
 
-  if (!mine.length && !pending.length) {
+  if (!mine.length && !pending.length && !loadFailed) {
     rows.innerHTML = `<tr><td colspan="4" class="muted">${t("mine.empty")}</td></tr>`;
     return;
   }
   rows.innerHTML = "";
+  if (loadFailed) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 4;
+    td.className = "muted";
+    td.textContent = t("mine.loadFailed") + " ";
+    const retry = document.createElement("button");
+    retry.textContent = t("mine.retry");
+    retry.addEventListener("click", renderMine);
+    td.appendChild(retry);
+    tr.appendChild(td);
+    rows.appendChild(tr);
+  }
   for (const sub of pending) {
     const tr = document.createElement("tr");
-    const status = sub.state === "open" ? t("mine.statusReview") : t("mine.statusPublishing");
-    tr.innerHTML = `<td>${sub.package}</td><td>${sub.version}</td><td>@${sub.submitter}</td><td class="row-actions"></td>`;
+    const status = t({ open: "mine.statusReview", merged: "mine.statusPublishing",
+      closed: "mine.statusClosed", failed: "mine.statusFailed" }[sub.state]);
+    tr.innerHTML = '<td></td><td></td><td></td><td class="row-actions"></td>';
+    tr.children[0].textContent = sub.package;
+    tr.children[1].textContent = sub.version || "—";
+    tr.children[2].textContent = "@" + sub.submitter;
     const actions = tr.lastElementChild;
     const badge = document.createElement("span");
     badge.className = "muted";
@@ -1017,7 +1051,7 @@ async function renderMine() {
     actions.appendChild(badge);
     const a = document.createElement("a");
     a.className = "dl-btn";
-    a.textContent = t("mine.viewPr");
+    a.textContent = t(sub.state === "failed" ? "mine.viewIssue" : "mine.viewPr");
     a.href = sub.url;
     a.target = "_blank";
     a.rel = "noopener";
@@ -1030,6 +1064,10 @@ async function renderMine() {
     const tr = document.createElement("tr");
     tr.innerHTML = `<td>${p.name}</td><td>${p.Version}</td><td>${p.owner ? "@" + p.owner : p.email}</td><td class="row-actions"></td>`;
     const actions = tr.lastElementChild;
+    const badge = document.createElement("span");
+    badge.className = "muted";
+    badge.textContent = t("mine.statusPublished");
+    actions.appendChild(badge);
     const dl = debDownloadUrl(p);
     if (dl) {
       const a = document.createElement("a");

@@ -113,18 +113,24 @@
     "colVersion": "Version",
     "colMaintainer": "Owner",
     "loading": "Loading your packages…",
-    "empty": "No published packages found that belong to you",
+    "empty": "No packages or submissions found that belong to you",
     "download": "Download .deb",
     "unpublish": "Unpublish",
     "submitted": "Submitted",
     "sizeUnknown": "size unknown",
-    "note": "Each app keeps its latest published version; older versions are removed automatically after an update. The list combines the live APT index with your recent publish PRs and only shows packages that belong to you. A fresh submission first appears as \"under review\"; after merge the index takes a few minutes to rebuild. You can download published .deb files directly; unpublishing opens a removal PR.",
+    "note": "Each app keeps its latest published version. The list includes your published packages, all open review PRs, PRs closed in the last 30 days, and unresolved submission failure issues. The index takes a few minutes to rebuild after merge; unpublishing opens a removal PR.",
     "confirmUnpublish": "Unpublish {name} {version}? This opens a removal PR.",
     "unpublishFailed": "Unpublish failed: {msg}",
     "statusReview": "Under review",
     "statusPublishing": "Merged, index rebuilding…",
     "viewPr": "View PR",
-    "editListing": "Edit store listing"
+    "editListing": "Edit store listing",
+    "statusClosed": "Closed (not merged)",
+    "statusFailed": "Submission failed",
+    "statusPublished": "Published",
+    "viewIssue": "View issue",
+    "loadFailed": "Some package statuses could not be loaded. The list may be incomplete.",
+    "retry": "Retry"
   },
   "decompress": {
     "loadFailed": "Could not load the {what} decompression module (used only for local preview). Please refresh and retry; you can still submit — the server completes validation."

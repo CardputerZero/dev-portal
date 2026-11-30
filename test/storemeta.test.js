@@ -51,7 +51,7 @@ function goodMeta() {
  * `packages` maps pkg name -> meta object (goodMeta-shaped); PNG files are
  * generated to match unless `broken` names paths to corrupt or drop.
  */
-function runPolicy(pkg, packages, { skipPool = false, broken = [], maintainer = "" } = {}) {
+function runPolicy(pkg, packages, { skipPool = false, broken = [], maintainer = "", language = "" } = {}) {
   const root = mkdtempSync(join(tmpdir(), "storemeta-"));
   const pool = join(root, "pool");
   for (const [name, meta] of Object.entries(packages)) {
@@ -74,7 +74,7 @@ function runPolicy(pkg, packages, { skipPool = false, broken = [], maintainer = 
   }
   const [err, warn, help] = ["err.txt", "warn.txt", "help.md"].map((f) => join(root, f));
   execFileSync("python3", [SCRIPT, pkg, join(pool, pkg), skipPool ? "-" : pool, err, warn, help],
-    { env: { ...process.env, DEB_MAINTAINER: maintainer } });
+    { env: { ...process.env, DEB_MAINTAINER: maintainer, BOT_COMMENT_LANGUAGE: language } });
   const read = (p) => (existsSync(p) ? readFileSync(p, "utf8") : "");
   return { errors: read(err), warnings: read(warn), help: read(help) };
 }
@@ -230,4 +230,24 @@ test("a placeholder deb Maintainer is rejected; a real one passes", () => {
   const ok = runPolicy("fontpreview", { fontpreview: goodMeta() },
     { maintainer: "Alice Chen <12345+alice@users.noreply.github.com>" });
   assert.equal(ok.errors, "");
+});
+
+test("GitHub reports select a complete language without changing the verdict", () => {
+  const meta = goodMeta();
+  delete meta.share_code;
+  delete meta.description;
+  meta.categories = ["Utilities"];
+  const en = runPolicy("fontpreview", { fontpreview: meta }, { language: "en" });
+  const zh = runPolicy("fontpreview", { fontpreview: meta }, { language: "zh" });
+  assert.equal(en.errors.trim().split("\n").length, zh.errors.trim().split("\n").length);
+  assert.match(en.errors, /share_code is required/);
+  assert.match(zh.errors, /share_code 必填/);
+  assert.match(en.errors, /Utilities.*allowed:/);
+  assert.match(zh.errors, /Utilities.*可选值/);
+  assert.match(en.warnings, /consider adding description/);
+  assert.match(zh.warnings, /建议提供 description/);
+  assert.match(en.help, /My package name is fontpreview/);
+  assert.match(zh.help, /我的包名是 fontpreview/);
+  assert.doesNotMatch(en.errors + en.warnings + en.help, /[\u4e00-\u9fff]/);
+  assert.doesNotMatch(zh.help, /My package name is|Everything on the store page/);
 });

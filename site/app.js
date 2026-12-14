@@ -374,7 +374,7 @@ async function pick(f) {
     return say("err", t("upload.parseFailed", { msg: err.message }));
   }
   say("", "");
-  await renderPreview();
+  await renderPreview({ initial: true });
 }
 
 /* -------------------------------- preview -------------------------------- */
@@ -410,7 +410,7 @@ $("p-pathhelp-copy").addEventListener("click", async (e) => {
   }
 });
 
-async function renderPreview() {
+async function renderPreview({ initial = false } = {}) {
   const c = parsed.control;
   $("drop-text").innerHTML = t("upload.chosen", { name: file.name, size: (file.size / 1048576).toFixed(1) });
   $("p-name").textContent = (parsed.desktop && parsed.desktop.Name) || c.Package || "?";
@@ -439,6 +439,7 @@ async function renderPreview() {
 
   // 版本 / 包名占用预检（所有权按上传者 GitHub 账号先到先得）
   const [idx, owners] = await Promise.all([loadIndex(), loadOwners()]);
+  if (parsed?.control !== c) return;
   const entries = idx.get(c.Package) || [];
   let verState = "", verOk = true, ownedUpdate = false;
   if (!entries.length) {
@@ -466,6 +467,19 @@ async function renderPreview() {
   // store page (fields + screenshots + icon) instead of a blank slate.
   if (ownedUpdate && !storeShots.length && !$("s-title").value) {
     prefillStore(c.Package).catch(() => { /* registry unreachable */ });
+  }
+
+  // Seed new listings only once. Re-rendering on a language change must
+  // not restore an icon the developer deliberately removed.
+  if (initial && publishedIndex && !entries.length && !storeIcon && parsed.icon?.isPng) {
+    const revision = iconRevision;
+    const img = $("p-icon");
+    try {
+      await img.decode();
+      const blob = await coverToPng(img, 256, 256);
+      if (revision === iconRevision && blob) setStoreIcon(blob);
+    } catch { /* unreadable package icon: require a manual selection */ }
+    if (parsed?.control !== c) return;
   }
 
   // 检查报告
@@ -513,7 +527,19 @@ async function renderPreview() {
 let storeIcon = null;     // Blob | null — icon override (square PNG)
 const storeShots = [];    // [{ blob, url }] — 320×170 PNG screenshots
 let registryCache = null; // parsed registry.json, for prefill + code checks
-let prefilledIcon = false; // true when the shown icon came from the registry
+
+// Ignore late image loads after a manual change or a form reset.
+let iconRevision = 0;
+function setStoreIcon(blob) {
+  iconRevision++;
+  const preview = $("s-icon-preview");
+  if (preview.src) URL.revokeObjectURL(preview.src);
+  storeIcon = blob;
+  if (blob) preview.src = URL.createObjectURL(blob);
+  else preview.removeAttribute("src");
+  preview.classList.toggle("hidden", !blob);
+  $("s-icon-clear").classList.toggle("hidden", !blob);
+}
 
 async function loadRegistry() {
   if (registryCache) return registryCache;
@@ -610,8 +636,7 @@ function fileToImage(f) {
 }
 
 function resetStoreForm() {
-  storeIcon = null;
-  prefilledIcon = false;
+  setStoreIcon(null);
   for (const sh of storeShots) URL.revokeObjectURL(sh.url);
   storeShots.length = 0;
   for (const id of ["s-title", "s-summary", "s-desc", "s-author", "s-license", "s-code"]) $(id).value = "";
@@ -619,9 +644,6 @@ function resetStoreForm() {
   $("s-prefill-note").classList.add("hidden");
   for (const b of $("s-cats").querySelectorAll("input")) { b.checked = false; b.disabled = false; }
   for (const b of $("s-perms").querySelectorAll("input")) b.checked = false;
-  $("s-icon-preview").classList.add("hidden");
-  $("s-icon-preview").removeAttribute("src");
-  $("s-icon-clear").classList.add("hidden");
   renderShots();
 }
 
@@ -667,6 +689,7 @@ $("s-shots").addEventListener("click", (e) => {
  * starts from the current store page instead of a blank form.
  */
 async function prefillStore(pkg) {
+  const revision = iconRevision;
   const reg = await loadRegistry();
   const app = reg && (reg.apps || []).find((a) => a.download && a.download.package === pkg);
   if (!app) return;
@@ -717,11 +740,7 @@ async function prefillStore(pkg) {
         const img = await fileToImage(blob);
         if (img.naturalWidth === img.naturalHeight
             && img.naturalWidth >= 128 && img.naturalWidth <= 512) {
-          storeIcon = blob;
-          prefilledIcon = true;
-          $("s-icon-preview").src = URL.createObjectURL(blob);
-          $("s-icon-preview").classList.remove("hidden");
-          $("s-icon-clear").classList.remove("hidden");
+          if (!storeIcon && revision === iconRevision) setStoreIcon(blob);
         }
       } catch { /* unreadable icon — leave the slot empty */ }
     }
@@ -742,23 +761,15 @@ $("s-shot-file").addEventListener("change", async (e) => {
 });
 
 $("s-icon-btn").addEventListener("click", () => $("s-icon").click());
-$("s-icon-clear").addEventListener("click", () => {
-  storeIcon = null;
-  prefilledIcon = false;
-  $("s-icon-preview").classList.add("hidden");
-  $("s-icon-preview").removeAttribute("src");
-  $("s-icon-clear").classList.add("hidden");
-});
+$("s-icon-clear").addEventListener("click", () => setStoreIcon(null));
 $("s-icon").addEventListener("change", async (e) => {
   const f = e.target.files[0];
   e.target.value = "";
   if (!f) return;
   try {
-    storeIcon = await coverToPng(await fileToImage(f), 256, 256);
-    prefilledIcon = false;
-    $("s-icon-preview").src = URL.createObjectURL(storeIcon);
-    $("s-icon-preview").classList.remove("hidden");
-    $("s-icon-clear").classList.remove("hidden");
+    const revision = ++iconRevision;
+    const blob = await coverToPng(await fileToImage(f), 256, 256);
+    if (revision === iconRevision) setStoreIcon(blob);
   } catch (err) { say("err", t("form.iconProcessFailed", { msg: err.message })); }
 });
 
@@ -775,7 +786,7 @@ function missingStoreFields() {
   if (!$("s-license").value.trim()) missing.push(t("form.license"));
   if (!/^[A-Za-z0-9]{4}$/.test($("s-code").value.trim())) missing.push(t("form.shareCode"));
   if (!storeShots.length) missing.push(t("form.screenshotsLabel"));
-  if (!storeIcon && !(parsed && parsed.icon && parsed.icon.isPng)) missing.push(t("form.iconLabel"));
+  if (!storeIcon) missing.push(t("form.iconLabel"));
   return missing;
 }
 

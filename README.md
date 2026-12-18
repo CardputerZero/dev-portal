@@ -37,10 +37,11 @@ update-index.yml（已有）→ .deb 提升进 apt-pool → APT 索引/商店 JS
 ```
 
 另一条通道是命令行 `czdev publish`：把 `.deb` 传进开发者自己 fork 的
-Release，再提一个只改 `pool/main/` 的 fork PR。它经 `capture-to-staging.yml`
-把二进制镜像进本组织的 staging Release（fork 删库也不丢包），由
-`validate-pr.yml` 在只读沙箱里校验，`validate-pr-comment.yml` 在特权阶段发
-评论并**自动合并**。两条通道校验对等——安装路径策略是同一个
+`czdev-buffer` Release，再提一个只改 `pool/main/` 的 fork PR。
+`validate-pr.yml` 在只读沙箱里校验，`validate-pr-comment.yml` 发表评论并按规则合并。
+合并后，部署流程从清单中的地址下载并校验安装包，再上传到官方 `apt-pool`。
+**请保留 fork 和原始安装包，直到该版本在商店上架。** 提前删除或替换文件可能导致部署失败。
+两条通道校验对等——安装路径策略是同一个
 `install_path_policy.py`，所以被拒时的说明和那段可交给 AI 的提示词逐字相同。
 
 自动合并的边界：只对 fork PR（同仓库 PR 是维护者改动，校验故意跳过），只在
@@ -78,8 +79,8 @@ fork 用自己改写的规则给自己打分。
 
 ## staging Release 清理
 
-`staging` 是缓冲区：网页上传的 `.deb` 与商店图片、`czdev` PR 镜像的 `.deb`
-都先放在这里。`prune-staging.yml` 每天（以及每次索引构建之后）清理：
+`staging` 用于暂存网页上传的 `.deb` 和商店图片。命令行投稿不再自动复制到这里，
+部署时仍可读取旧投稿的备份。`prune-staging.yml` 每天（以及每次索引构建之后）清理：
 已提升进 `apt-pool` 的 `.deb`、超过 14 天且没有任何 open PR 引用的 `.deb`、
 超过 2 天的商店图片。open PR 还在用的 `.deb` 一律保留。可手动运行并勾选
 `dry_run` 先看会删什么。

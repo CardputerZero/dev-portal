@@ -44,7 +44,13 @@ env:
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
+    # Re-runs share a run ID. Give each build its own artifacts and pass
+    # the producer's plan name through even if only the cleanup job retries.
+    env:
+      PAGES_ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
+      WITHDRAWAL_PLAN: withdrawal-plan-${{ github.run_attempt }}
     outputs:
+      withdrawal_plan: ${{ env.WITHDRAWAL_PLAN }}
       sha: ${{ steps.snapshot.outputs.sha }}
     environment:
       name: github-pages
@@ -69,7 +75,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: withdrawal-plan
+          name: ${{ env.WITHDRAWAL_PLAN }}
           path: /tmp/withdrawals.json
 
       - name: Install tools
@@ -102,12 +108,10 @@ jobs:
             # then fails to find).
             mkdir -p /tmp/promote
             tmp="/tmp/promote/$name"
-            # Prefer the org-controlled staging mirror (populated by
-            # capture-to-staging.yml when the publish PR was opened); fall back
-            # to the manifest url (e.g. a contributor fork) if staging misses
-            # or its content does not match the manifest sha256.
+            # Use the portal upload or contributor buffer first. Older
+            # submissions may still have a staging copy under the canonical name.
             fetched=""
-            for src in "https://github.com/${GITHUB_REPOSITORY}/releases/download/staging/$name" "$url"; do
+            for src in "$url" "https://github.com/${GITHUB_REPOSITORY}/releases/download/staging/$name"; do
               rm -f "$tmp"
               echo "promoting $name from $src"
               python3 .github/scripts/download.py "$src" "$tmp" || continue
@@ -285,11 +289,14 @@ jobs:
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
+          name: ${{ env.PAGES_ARTIFACT_NAME }}
           path: public
 
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT_NAME }}
 
   notify-registry:
     needs: build-and-deploy
@@ -314,7 +321,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: withdrawal-plan
+          name: ${{ needs.build-and-deploy.outputs.withdrawal_plan }}
           path: /tmp
 
       - name: Verify both published store registries

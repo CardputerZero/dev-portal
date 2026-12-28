@@ -1,3 +1,5 @@
+import { compareDebVersions } from "../../site/debparse.js";
+
 // GitHub Search lets us filter by the submitter BEFORE paging. Open reviews
 // and validation issues never expire; closed PRs are retained for 30 days.
 export const HISTORY_DAYS = 30;
@@ -55,6 +57,26 @@ function parseIssue(issue) {
     submitter: body[1].toLowerCase(), state: "failed", url: issue.html_url, created_at: issue.created_at };
 }
 
+// Withdrawals can be authored by the portal bot or a maintainer, so a
+// submitter-scoped search alone misses them. Never expose those rows to users.
+function parseWithdrawal(pr) {
+  const merged = pr.pull_request?.merged_at;
+  if (!merged) return null;
+  const remove = /^unpublish: ([a-z0-9][a-z0-9+.-]*) (\S+)(?: \(portal request by @[\w-]+\))?$/.exec(pr.title || "");
+  if (remove) return { package: remove[1], version: remove[2], merged };
+  const takedown = /^takedown: ([a-z0-9][a-z0-9+.-]*)$/.exec(pr.title || "");
+  return takedown ? { package: takedown[1], version: null, merged } : null;
+}
+
+function withdrawn(sub, removals) {
+  // The store retires older versions when publishing an update. Withdrawing
+  // that update must not resurrect retired versions as pending. A subsequent
+  // publication (including a re-release of the same version) is independent.
+  return sub.state === "merged" && removals.some(r =>
+    r.package === sub.package && r.merged > sub.merged_at &&
+    (r.version === null || compareDebVersions(sub.version, r.version) <= 0));
+}
+
 export async function fetchMySubmissions(gh, repo, login, admin, now = Date.now()) {
   const me = login.toLowerCase();
   const base = "repo:" + repo;
@@ -65,11 +87,14 @@ export async function fetchMySubmissions(gh, repo, login, admin, now = Date.now(
        base + ' is:pr in:title "portal submission by @' + me + '"'];
   const queries = prScopes.flatMap(scope => [scope + " is:open", scope + " is:closed closed:>=" + cutoff]);
   queries.push(base + ' is:issue is:open in:title "portal submission failed"' + (admin ? "" : " mentions:" + me));
+  queries.push(base + " is:pr is:merged base:main in:title (unpublish OR takedown) merged:>=" + cutoff);
   const groups = await Promise.all(queries.map(q => searchAll(gh, q, now)));
+  const removals = groups.pop().map(parseWithdrawal).filter(Boolean);
   const unique = new Map();
   for (const item of groups.flat()) {
     const sub = item.pull_request ? parsePR(item) : parseIssue(item);
     if (sub && (admin || sub.submitter === me)) unique.set(item.number, sub);
   }
-  return [...unique.values()].sort((a, b) => b.created_at.localeCompare(a.created_at));
+  return [...unique.values()].filter(sub => !withdrawn(sub, removals))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
 }

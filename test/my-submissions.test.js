@@ -74,3 +74,48 @@ test("overflowing GitHub search results are split instead of truncated", async (
   assert.equal(partitions, 2);
   assert.equal(result.length, 2);
 });
+
+test("a merged portal withdrawal removes earlier publications, including retired versions", async () => {
+  const published = "2026-11-27T15:32:16Z";
+  const removed = "2026-12-08T06:02:03Z";
+  const rows = [
+    pr(836, "publish: calendar 0.1.5-m5stack1", "zhuzhe1983", "closed", published),
+    pr(135, "publish: calendar 0.1.4", "zhuzhe1983", "closed", published),
+    pr(1393, "publish: cardputerzero-calendar 0.1.6-m5stack1", "zhuzhe1983", "closed", removed),
+    pr(1904, "publish: cp0-tempo 0.1.0-m5stack1", "zhuzhe1983", "closed", removed),
+  ];
+  const gh = async path => {
+    const q = new URL(path, "https://api.github.com").searchParams.get("q");
+    if (q.includes("is:merged")) {
+      assert.match(q, /base:main .*unpublish OR takedown.*merged:>=2026-11-27/);
+      assert.ok(!q.includes("author:"));
+      return json([pr(1415, "unpublish: calendar 0.1.5-m5stack1 (portal request by @zhuzhe1983)",
+        "github-actions[bot]", "closed", removed)]);
+    }
+    return json(q.includes("is:closed") ? rows : []);
+  };
+  for (const admin of [true, false]) {
+    const result = await fetchMySubmissions(gh, repo, "zhuzhe1983", admin, Date.parse("2026-12-27T00:00:00Z"));
+    assert.deepEqual(result.map(x => x.package), ["cardputerzero-calendar", "cp0-tempo"]);
+  }
+});
+
+test("only completed withdrawals affect history, preserving retries and later re-publications", async () => {
+  const before = "2026-11-24T00:00:00Z", removed = "2026-11-25T00:00:00Z", after = "2026-11-26T00:00:00Z";
+  const rows = [
+    pr(1, "publish: app 1", "dev", "closed", before),
+    pr(2, "publish: app 1", "dev", "closed", after),
+    pr(3, "publish: app 2", "dev", "closed", before),
+    pr(4, "publish: app 1"), pr(5, "publish: app 1", "dev", "closed"),
+    pr(6, "publish: removed 2", "dev", "closed", before),
+    pr(7, "publish: retained 1", "dev", "closed", before),
+    failure(8, "dev", "app_1_arm64.deb"),
+  ];
+  const gh = async path => json(path.includes("is%3Amerged") ? [
+    pr(10, "unpublish: app 1", "dev", "closed", removed),
+    pr(11, "takedown: removed", "github-actions[bot]", "closed", removed),
+    pr(12, "unpublish: retained 1", "dev", "closed"),
+  ] : rows);
+  const result = await fetchMySubmissions(gh, repo, "dev", false, now);
+  assert.deepEqual(result.map(x => Number(x.url.split("/").at(-1))), [2, 3, 4, 5, 7, 8]);
+});

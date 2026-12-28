@@ -36,20 +36,19 @@ CardputerZero/packages Actions（`packages-workflows/` 是这些 workflow 的源
 update-index.yml（已有）→ .deb 提升进 apt-pool → APT 索引/商店 JSON 更新
 ```
 
-另一条通道是命令行 `czdev publish`：把 `.deb` 传进开发者自己 fork 的
-`czdev-buffer` Release，再提一个只改 `pool/main/` 的 fork PR。
-`validate-pr.yml` 在只读沙箱里校验，`validate-pr-comment.yml` 发表评论并按规则合并。
-合并后，部署流程从清单中的地址下载并校验安装包，再上传到官方 `apt-pool`。
-**请保留 fork 和原始安装包，直到该版本在商店上架。** 提前删除或替换文件可能导致部署失败。
-两条通道校验对等——安装路径策略是同一个
-`install_path_policy.py`，所以被拒时的说明和那段可交给 AI 的提示词逐字相同。
+命令行工具 `czdev publish` 会把安装包上传到投稿仓库的 `czdev-buffer`，
+再创建只改动 `pool/main/` 的 PR。请保留原始安装包和仓库，直到该版本在商店上架。
 
-自动合并的边界：只对 fork PR（同仓库 PR 是维护者改动，校验故意跳过），只在
-校验结论为成功时，且用 `--match-head-commit` 绑定被校验的那个 commit，校验与
-合并之间新推的 commit 无法搭车；PR 由事件里的 head 仓库/分支经 API 定位，不
-读不可信阶段写的 artifact。fork PR 只允许改 `pool/main/` 下的文件，否则夹带
-的 workflow 会在无人过目的情况下被合并；安装路径策略也从 base 分支取，避免
-fork 用自己改写的规则给自己打分。
+同仓库分支和个人分支（fork）的应用投稿执行相同校验。纯基建改动不触发应用校验。
+应用和基建改动请分开提交，混合提交会被拒绝。每个新包名都必须新增对应的
+`*.deb.release.json` 清单，首次发布需要维护者查看真机视频后手动合并。
+已有应用的作者可以单独更新商店资料，无须重新提交安装包。
+
+`validate-pr.yml` 从目标分支读取 `validate-package-pr.sh`，在只读环境中执行校验。
+`validate-pr-comment.yml` 通过 GitHub 事件和仓库文件列表确认投稿范围，
+仅对校验通过的已有应用投稿执行自动合并。合并时用 `--match-head-commit`
+锁定已校验的提交。同步这两个工作流时，请一并复制 `validate-package-pr.sh`
+和 `merge_submission.py` 到 `.github/scripts/`。
 
 信任模型：浏览器解析只做**预览与提前拦截**（好体验）；一切以 Actions 里
 `dpkg-deb` 的服务端校验为准，客户端传来的任何字段都不会被直接采信。

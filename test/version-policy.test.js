@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const script = new URL("../packages-workflows/catalog_cleanup.py", import.meta.url).pathname;
-const validation = readFileSync(new URL("../packages-workflows/validate-pr.yml", import.meta.url), "utf8");
+const validation = readFileSync(new URL("../packages-workflows/validate-package-pr.sh", import.meta.url), "utf8");
 
 test("portal update replaces older Debian versions across architecture changes", () => {
   const root = mkdtempSync(join(tmpdir(), "portal-version-policy-"));
@@ -64,8 +64,8 @@ test("a manifest replacement recognized as a Git rename is validated and withdra
 
     const lines = validation.split("\n").map(line => line.trim());
     const select = name => lines.find(line => line.startsWith(`${name}=`));
-    const immutable = validation.match(/for m in \$\(git diff[^\n]+\n[^\n]+\n\s+done/)[0];
-    const checks = ["set -uo pipefail", "BASE_SHA=HEAD^", "HEAD_SHA=HEAD", 'ERRORS=""',
+    const immutable = validation.match(/for m in \$\(git diff[^\n]+\n[^\n]+\n[ \t]*done/)[0];
+    const checks = ["set -uo pipefail", "BASE_SHA=HEAD^", "HEAD_SHA=HEAD", "DIFF_BASE_SHA=$(git merge-base HEAD^ HEAD)", 'ERRORS=""',
       select("OUTSIDE"), select("TOUCHED_PKGS"), immutable,
       select("ADDED_MANIFESTS"), select("DELETED"),
       'printf "%s\\0" "$OUTSIDE" "$TOUCHED_PKGS" "$ERRORS" "$ADDED_MANIFESTS" "$DELETED"'].join("\n");
